@@ -24,6 +24,7 @@ scripts/archive/
 # scripts 根目录只跟踪下列 19 个主线脚本
 scripts/*.py
 !scripts/publish_full_v2.py
+!scripts/backlog.py
 !scripts/validate_gzh_html.py
 !scripts/check_structure.py
 !scripts/replace_draft_body.py

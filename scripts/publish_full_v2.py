@@ -645,40 +645,49 @@ async def _set_cover_upload_fallback(page, cover_path):
     return True
 
 async def remove_temp_cover(page):
-    """删除正文末尾临时插入的封面图（只删最后一张非名片图 = 刚粘贴的临时封面）。
+    """删除正文末尾临时插入的封面图（最后一张 mmbiz 图 = 刚粘贴的临时封面）。
 
-    注意：不能循环删到「没有非名片图」，那会把正文里已有的真实插图也一并删光。
-    insert_cover_temp 把封面粘贴在正文末尾，所以临时封面一定是最后一张非名片 img。
+    【2026-12-10 修复】旧实现用 img.remove()/parent.remove() 直接改 DOM，
+    这是假象：公众号编辑器保存时从内部 state 序列化，DOM 删除不会被持久化，
+    导致临时封面残留正文末尾（用户肉眼可见、日志却报 REMOVED_SECTION）。
+    改为 Selection API + 真实 Delete 键，让 ProseMirror 内部 state 真删。
+    调用时机：insert_cover_temp 之后、paste_body_images 之前，正文此时只有临时封面一张图。
     """
-    log("删除临时封面图...")
+    log("删除临时封面图（Selection API 真删）...")
     await page.evaluate("""() => { window.scrollTo(0, document.body.scrollHeight); }""")
-    await page.wait_for_timeout(2000)
-    result = await page.evaluate("""() => {
+    await page.wait_for_timeout(1500)
+    # 用真实 Range + Delete 键删除最后一张 mmbiz 图（内部 state 真删）
+    sel = await page.evaluate("""() => {
       const pms = document.querySelectorAll('.ProseMirror');
-      let target=null;
-      for (const pm of pms){ if ((pm.getAttribute('data-placeholder')||'').indexOf('标题')<0){target=pm;break;} }
-      if (!target) return 'NO_PM';
-      const imgs = target.querySelectorAll('img');
-      for (let i = imgs.length - 1; i >= 0; i--) {
-        const img = imgs[i];
-        const inCard = img.closest('.mp_profile_iframe_wrp') || img.closest('[class*="profile"]');
-        if (!inCard) {
-          let parent = img;
-          for (let j = 0; j < 8; j++) {
-            if (parent.parentElement && parent.parentElement.tagName === 'SECTION') {
-              parent.parentElement.remove();
-              return 'REMOVED_SECTION';
-            }
-            parent = parent.parentElement;
-            if (!parent) break;
-          }
-          img.remove();
-          return 'REMOVED_IMG';
-        }
-      }
-      return 'NO_IMG';
+      let t=null; for (const pm of pms){ if ((pm.getAttribute('data-placeholder')||'').indexOf('标题')<0){t=pm;break;} }
+      if (!t) return 'NO_PM';
+      const imgs=[...t.querySelectorAll('img')].filter(i=>{
+        const s=i.src||''; return s.indexOf('mmbiz')>=0 && i.getBoundingClientRect().width>50;});
+      if(!imgs.length) return 'NO_IMG';
+      const img=imgs[imgs.length-1];
+      const r=document.createRange();
+      const node = img.closest('section') || img;
+      r.selectNode(node);
+      const s=window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      // 同时把光标焦点放回编辑器，确保键盘事件被 ProseMirror 接收
+      t.focus();
+      return 'SELECTED:' + (img.src||'').slice(-20);
     }""")
-    log(f"删除临时封面结果: {result}")
+    log(f"选中临时封面: {sel}")
+    if str(sel).startswith("SELECTED"):
+        await page.keyboard.press("Delete")
+        await page.wait_for_timeout(1200)
+        # 复核：确认 mmbiz 图数真的减少（DOM 删除假象的兜底检测）
+        n = await page.evaluate("""() => {
+          const pms = document.querySelectorAll('.ProseMirror');
+          let t=null; for (const pm of pms){ if ((pm.getAttribute('data-placeholder')||'').indexOf('标题')<0){t=pm;break;} }
+          if(!t) return -1;
+          return [...t.querySelectorAll('img')].filter(i=>{
+            const s=i.src||''; return s.indexOf('mmbiz')>=0 && i.getBoundingClientRect().width>50;}).length;
+        }""")
+        log(f"删除后正文 mmbiz 图数: {n}（应为 0，插图尚未粘贴）")
+    else:
+        log(f"WARN: 临时封面未选中（{sel}），可能残留，请复核")
 
 async def insert_card(page, card_name="硅基研究员"):
     """插入公众号名片并置底"""
